@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import GroupShuffleSplit
 
 MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 MODEL_PATH = MODELS_DIR / "ecg_model.pkl"
@@ -30,7 +31,7 @@ FEATURE_COLUMNS = [
     "bpm_pre",
     "bpm_post",
     "rhythm_cv",
-]
+] + [f"morphology_{index}" for index in range(32)]
 
 
 def beat_to_features(beat):
@@ -54,6 +55,11 @@ def beat_to_features(beat):
         mean_rr = float(np.mean(rrs))
         if mean_rr > 0:
             values["rhythm_cv"] = float(np.std(rrs) / mean_rr)
+    morphology = beat.get("morphology", ())
+    for index in range(32):
+        values[f"morphology_{index}"] = (
+            morphology[index] if index < len(morphology) else np.nan
+        )
     return {c: (float(values[c]) if values.get(c) is not None else np.nan) for c in FEATURE_COLUMNS}
 
 
@@ -83,6 +89,39 @@ def train_model(X, y, random_state=42):
     )
     model.fit(X, y)
     return model
+
+
+def group_train_test_indices(y, groups, test_size=0.2, random_state=42, n_splits=100):
+    """Create a record-independent holdout with every class represented on both sides."""
+    y = np.asarray(y)
+    groups = np.asarray(groups)
+    if y.size == 0 or y.size != groups.size:
+        raise ValueError("Labels and record groups must be non-empty and have the same length")
+
+    classes = np.unique(y)
+    splitter = GroupShuffleSplit(
+        n_splits=n_splits,
+        test_size=test_size,
+        random_state=random_state,
+    )
+    valid_splits = []
+    for train_indices, test_indices in splitter.split(np.zeros(y.size), y, groups):
+        if np.array_equal(np.unique(y[train_indices]), classes) and np.array_equal(
+            np.unique(y[test_indices]), classes
+        ):
+            test_fraction = test_indices.size / y.size
+            valid_splits.append(
+                (abs(test_fraction - test_size), train_indices, test_indices)
+            )
+
+    if not valid_splits:
+        raise ValueError(
+            "Could not create a record-independent split containing every class "
+            "in both training and test sets"
+        )
+
+    _, train_indices, test_indices = min(valid_splits, key=lambda split: split[0])
+    return train_indices, test_indices
 
 
 def save_model(model, path=MODEL_PATH):

@@ -117,6 +117,30 @@ def extract_beats(signal, fs, peaks=None):
         segment = clean[lo:hi]
         r_amp = float(np.max(np.abs(segment))) if segment.size else 0.0
         qrs_area = float(np.sum(np.abs(segment))) if segment.size else 0.0
+        morphology = np.zeros(32, dtype=float)
+        pre_window = int(round(0.12 * fs))
+        post_window = int(round(0.18 * fs))
+        start = p - pre_window
+        end = p + post_window
+        source_start = max(0, start)
+        source_end = min(len(clean), end)
+        if source_end > source_start:
+            source_positions = np.arange(source_start, source_end) - start
+            target_positions = np.linspace(
+                0,
+                pre_window + post_window - 1,
+                num=morphology.size,
+            )
+            morphology = np.interp(
+                target_positions,
+                source_positions,
+                clean[source_start:source_end],
+                left=clean[source_start],
+                right=clean[source_end - 1],
+            )
+            morphology_scale = float(np.max(np.abs(morphology)))
+            if morphology_scale > 0:
+                morphology /= morphology_scale
 
         beats.append({
             "r_peak": p,
@@ -126,6 +150,7 @@ def extract_beats(signal, fs, peaks=None):
             "qrs_area": qrs_area,
             "r_amp": r_amp,
             "bpm": bpm,
+            "morphology": morphology.tolist(),
         })
     return beats
 
@@ -176,7 +201,7 @@ def extract_features(signal, fs, peaks=None):
 def label_beats_with_annotations(beats, annotation, fs):
     """
     Atribui rótulos (símbolos MIT-BIH: N/V/A/L/R) aos batimentos detectados,
-    comparando cada pico R com as anotações do registro (tolerância de 0.3 s).
+    comparando cada pico R com a anotação mais próxima (tolerância de 0.15 s).
 
     Define 'annotation' em cada batimento quando há correspondência.
     """
@@ -186,12 +211,19 @@ def label_beats_with_annotations(beats, annotation, fs):
     symbols = list(annotation.symbol)
     if samples.size == 0:
         return beats
+    claimed_annotations = set()
+    tolerance = 0.15 * float(fs)
+
     for beat in beats:
         peak = int(beat["r_peak"])
-        distances = np.abs(samples - peak)
-        idx = int(np.argmin(distances))
-        if distances[idx] <= 0.3 * fs:
-            symbol = symbols[idx]
-            if symbol in SYMBOL_TO_CLASS:
-                beat["annotation"] = symbol
+        insertion = int(np.searchsorted(samples, peak))
+        candidates = [i for i in (insertion - 1, insertion) if 0 <= i < samples.size]
+        if not candidates:
+            continue
+
+        idx = min(candidates, key=lambda i: abs(int(samples[i]) - peak))
+        if abs(int(samples[idx]) - peak) <= tolerance and idx not in claimed_annotations:
+            claimed_annotations.add(idx)
+            if symbols[idx] in SYMBOL_TO_CLASS:
+                beat["annotation"] = symbols[idx]
     return beats
